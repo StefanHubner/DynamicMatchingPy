@@ -26,9 +26,6 @@ from dynamicmatching.entry import empirical_spec, endogenous_entry
 from dynamicmatching.bellman import conditional_kl_loss, joint_kl_loss
 
 
-# 2026-10-22: Set the annual discount factor once for estimation and welfare reporting.
-beta = 0.95
-
 st.set_page_config(page_title="Dynamic Matching")
 
 # for debug
@@ -48,7 +45,7 @@ def load_data(name, dev):
 
 
 def main(train=False, noload=False, neldermead=True, matchingplot=False,
-         patience=150, flows=Flows.Off, kl=conditional_kl_loss):
+         patience=150):
 
     np.set_printoptions(precision=4, suppress=True)
     figures = Path("figures")
@@ -59,7 +56,7 @@ def main(train=False, noload=False, neldermead=True, matchingplot=False,
     # Define specification and load appropriate dataset
     # outdim = network coefficient count + # of single types + value vct
     # (data, state dim, masks, model, par dim, initial pars, years, train0,
-    #  network map, network pars, entry callbacks)
+    #  network map, network pars, entry callbacks, flows, KL, discount)
     current = args.spec
     theta_ms = jnp.concatenate((jnp.full(7, 0.1), psiMS()))
     empirical = (empirical_spec, 0, no_fit_text, no_fit_report)
@@ -68,40 +65,50 @@ def main(train=False, noload=False, neldermead=True, matchingplot=False,
     spec  = { "M":
                 ("M", 2, masksM, M, 4,
                  jnp.concatenate((jnp.full(3, 0.1), psiM())),
-                 range(1999, 2021), False, netM, 3, empirical),
+                 range(1999, 2021), False, netM, 3, empirical,
+                 Flows.Off, conditional_kl_loss, 0.95),
               "MS":
                 ("MS", 3, masksMS, MS, 11,
-                 theta_ms, range(1999, 2021), False, netMS, 7, empirical),
+                 theta_ms, range(1999, 2021), False, netMS, 7, empirical,
+                 Flows.Off, conditional_kl_loss, 0.95),
               "MSentry":
                 ("MS", 3, masksMS, MS, 13,
                  jnp.concatenate((theta_ms, jnp.array([2.5, 0.0]))),
-                 range(1999, 2021), False, netMS, 7, endogenous),
+                 range(1999, 2021), False, netMS, 7, endogenous,
+                 Flows.Off, conditional_kl_loss, 0.95),
+              "MSentryjoint":
+                ("MS", 3, masksMS, MS, 13,
+                 jnp.concatenate((theta_ms, jnp.array([2.5, 0.0]))),
+                 range(1999, 2021), False, netMS, 7, endogenous,
+                 Flows.Off, joint_kl_loss, 0.95),
               "MStrend":
                 ("MS", 3, masksMS, MStrend, 16,
                  jnp.concatenate((theta_ms[:5], jnp.zeros(5), theta_ms[5:])),
-                 range(1999, 2021), False, netMStrend, 12, empirical),
+                 range(1999, 2021), False, netMStrend, 12, empirical,
+                 Flows.Off, conditional_kl_loss, 0.95),
               "Mcal":
                 ("M", 2, masksM, Mcal, 2+1, None,
-                 range(1999, 2021), False, netM, 3, empirical),
+                 range(1999, 2021), False, netM, 3, empirical,
+                 Flows.Off, conditional_kl_loss, 0.95),
               "MScal":
                 # 2026-10-02: One fixed reference scale leaves two estimated type scales.
                 ("MS", 3, masksMS, MScal, 5+2, None,
-                 range(1999, 2021), False, netMS, 7, empirical),
+                 range(1999, 2021), False, netMS, 7, empirical,
+                 Flows.Off, conditional_kl_loss, 0.95),
               "MScaltrend":
                 # 2026-10-06: Fresh coefficients and zero initial slopes; all trends remain free.
                 ("MS", 3, masksMS, MScaltrend, 10+2,
                  5 * [0.1] + 5 * [0.0] + 2 * [0.1],
-                 range(1999, 2021), False, netMStrend, 12, empirical)
+                 range(1999, 2021), False, netMStrend, 12, empirical,
+                 Flows.Off, conditional_kl_loss, 0.95)
              }[current]
     (vars, ndim, (maskc, mask0), evaluate, thetadim, theta0, years, train0,
-     net_tau, netdim, (entry, nentry, format_fit, report_fit)) = spec
+     net_tau, netdim, (entry, nentry, format_fit, report_fit), flows, kl, discount) = spec
     tau, scale = callbacks(evaluate)
     outdim = netdim + 2 * ndim + 1 + nentry
     tPs, tQs, tMuHat, ee, data = load_data(vars, dev)
     entry = entry(data)
     treat_idcs = [i for i, t in enumerate(years) if 2001 <= t <= 2008]
-    netflow = create_netflow(ee, tMuHat, tPs, tQs, treat_idcs, train0,
-                             flows=flows)
     masks = (jax.device_put(jnp.asarray(maskc, dtype=bool), dev),
              jax.device_put(jnp.asarray(mask0, dtype=bool), dev))
 
@@ -119,6 +126,8 @@ def main(train=False, noload=False, neldermead=True, matchingplot=False,
         theta0 = thetadim * [0.1] if theta0 is None else theta0
         theta = jax.device_put(jnp.asarray(theta0, dtype=jnp.float32), dev)
 
+    netflow = create_netflow(ee, tMuHat, tPs, tQs, treat_idcs, train0,
+                             flows=flows)
     network = SinkhornGeneric(net_tau, ndim, outdim, netdim, key=network_key)
     if load:
         network = eqx.tree_deserialise_leaves(f("xi"), network)
@@ -135,7 +144,7 @@ def main(train=False, noload=False, neldermead=True, matchingplot=False,
                                               tPs, tQs, tMuHat, netflow,
                                               ng, dev, tau, scale, masks,
                                               treat_idcs, years, optim,
-                                              CF.None_, train0, beta,
+                                              CF.None_, train0, discount,
                                               kl=kl, key=key, entry=entry)
         np.set_printoptions(precision=5, suppress=True)
 
@@ -223,6 +232,11 @@ def main(train=False, noload=False, neldermead=True, matchingplot=False,
         # 2026-10-13: Keep shorter fixed-flow windows; proportional flows use the full horizon.
         beyond = ({"MScal": 12, "MScaltrend": 16}.get(current, 20)
                   if flows == Flows.Additive else 20)
+        # TODO: Review conditional vs joint KL against the target outcomes.
+        # Conditional fit alone leaves aggregate mass errors unresolved.
+        # Cross surplus regimes {theta0, theta1} and kernels {PQ0, PQ1}.
+        # Separate entry: endogenous or a fixed baseline probability path.
+        # Re-solve policies for each combination of surplus, kernels and entry.
         scenarios = {"CFF": CF.None_, "CF0": CF.HighCost, "CF1": CF.LowCost}
         welfare_measures = [("flow", 0, "", "Welfare")]
         if flows != Flows.Additive:
@@ -232,7 +246,7 @@ def main(train=False, noload=False, neldermead=True, matchingplot=False,
             results_by_welfare[measure] = {
                 name: load_mus(xi, theta, tPs, tQs, mu_hat, netflow,
                                ng, "cpu", tau, scale, masks,
-                               treat_idcs, years, cf, train0, beyond, beta,
+                               treat_idcs, years, cf, train0, beyond, discount,
                                welfare_horizon=horizon, entry=entry, kl=kl)
                 for name, cf in scenarios.items()}
 
@@ -315,18 +329,8 @@ if __name__ == "__main__":
     parser.add_argument("--matchingplot",
                         action="store_true",
                         help="Run this script only to generate plots.")
-    flow_names = [flow.value for flow in Flows]
-    parser.add_argument("--flows", choices=flow_names,
-                        default=Flows.Off.value,
-                        help="Demographic entry and exit flow mode.")
-    losses = {"conditional": conditional_kl_loss, "joint": joint_kl_loss}
-    parser.add_argument("--kl", choices=losses, default="conditional",
-                        help="Matching KL: conditional on type or joint.")
     args = parser.parse_args()
-    flows = Flows(args.flows)
-    kl = losses[args.kl]
     try:
-        main(args.train, args.noload, args.neldermead, args.matchingplot,
-             flows=flows, kl=kl)
+        main(args.train, args.noload, args.neldermead, args.matchingplot)
     except KeyboardInterrupt:
         print("\nStopped by Ctrl-C.", flush=True)
