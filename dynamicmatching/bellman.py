@@ -362,7 +362,11 @@ def match_moments(xi, theta, tPs, tQs, tMuHat, netflow,
     fit = (tMuHat[idx0:], mu_star[star_idcs], masks)
     c = conditional_kl_loss(*fit)[0]
     j = joint_kl_loss(*fit)[0]
-    print(f"Trial C={c:.10g} J-C={j-c:.10g} theta={np.asarray(theta).tolist()}", flush=True)
+    theta_label = "    theta "
+    params = np.array2string(np.asarray(theta), precision=3, floatmode="fixed",
+                             suppress_small=True, prefix=theta_label)
+    print(f"Trial | C={c:.4f} | J-C={j-c:.4f}\n"
+          f"{TermColours.BRIGHT_BLACK}{theta_label}{params}{TermColours.RESET}", flush=True)
     total_loss = np.float64(kl_div) + entry_kl + 2.0 * np.float64(loss)
     diagnostics = dict(diagnostics or {}, matching_kl=kl_div,
                        entry_kl=entry_kl, entry_rates=entry_rates)
