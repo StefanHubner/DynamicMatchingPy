@@ -1,5 +1,7 @@
 #!/usr/bin/env python
 
+from functools import partial
+
 import pandas as pd
 import numpy as np
 from datasets import Dataset, DatasetDict, Features, load_dataset
@@ -52,6 +54,35 @@ def couplings_regime(i: int) -> pd.DataFrame:
 c = couplings()
 c.index
 c.columns
+
+def adjust_marital_transitions(counts):
+    """Adjust M/MS counts indexed by partner (single last), own type, next own type."""
+    adjusted = counts.astype(np.float64, copy=True)
+    uu, single_u = adjusted[0, 0], adjusted[-1, 0]
+    weddings = single_u[1:].sum()
+    if weddings > uu[0]:
+        raise ValueError("Too few UU to U transitions for the wedding transfer")
+    uu[1:] += single_u[1:]  # Keep each entrant's observed destination role.
+    uu[0] -= weddings
+    single_u[0] += weddings
+    single_u[1:] = 0
+
+    married = adjusted[1:-1, 1:]
+    total = married.sum(axis=-1)
+    retained = married[:, :, 1:].sum(axis=-1)
+    if ((total > 0) & (retained == 0)).any():
+        raise ValueError("No married destination for an observed married-couple row")
+    married[:, :, 1:] *= (total / np.where(retained > 0, retained, 1))[:, :, None]
+    # Swap the same destination counts out of the unmatched rows for each own role.
+    role_counts = (married[:, :, 1:] - counts[1:-1, 1:, 1:]).sum(axis=0)
+    single_c = adjusted[-1, 1:]
+    if (role_counts > single_c[:, 1:]).any():
+        raise ValueError("Too few unmatched role transitions to transfer all returns to U")
+    single_c[:, 1:] -= role_counts
+    single_c[:, 0] += married[:, :, 0].sum(axis=0)
+    married[:, :, 0] = 0
+    return adjusted
+
 
 def trans(sex: str, i: int) -> pd.DataFrame:
     n = f'{sex}_{i}'
@@ -137,7 +168,7 @@ def reduce_to_ho(dims, d1, so, ntypes):
     ], dim=0)
     return byT.detach().numpy()
 
-def reduce_trans_to_ho(dims, ts, so, ntypes):
+def reduce_trans_to_ho(dims, ts, so, ntypes, adjuster=lambda counts: counts):
     if isinstance(ts, list):
         dt1 = np.column_stack(ts)
     else:
@@ -158,6 +189,7 @@ def reduce_trans_to_ho(dims, ts, so, ntypes):
                     dim= so + offset(so, len(dims))
                     ).view([ntypes, ntypes])
     stacked = torch.cat([cs1, ss1], dim=0).detach().numpy()
+    stacked = adjuster(stacked.reshape(ntypes + 1, ntypes, ntypes)).reshape(-1, ntypes)
     ps = stacked / np.sum(stacked, axis=1, keepdims=True)
     ps[np.isnan(ps)] = 0
     return ps
@@ -184,7 +216,12 @@ reduce_trans_to = lambda d1, so, ntypes: reduce_trans_to_ho([2] * 5, d1, so, nty
 reduce_ee_to = lambda d1, so, ntypes: reduce_ee_to_ho([2] * 5, d1, so, ntypes)
 
 reduce_to_marriage = lambda d1: reduce_to(d1, [0, 1, 2, 4], 2)
-reduce_trans_to_marriage = lambda d1: reduce_trans_to(d1, [0, 1, 2, 4], 2)
+
+
+def reduce_trans_to_marriage(d1, adjuster=lambda counts: counts):
+    return reduce_trans_to_ho([2] * 5, d1, [0, 1, 2, 4], 2, adjuster)
+
+
 reduce_ee_to_marriage = lambda d1: reduce_ee_to(d1, [0, 1, 2, 4], 2)
 reduce_to_marriage_spec = lambda d1: reduce_to(d1, [0, 1, 2], 4)
 reduce_trans_to_marriage_spec = lambda d1: reduce_trans_to(d1, [0, 1, 2], 4)
@@ -382,7 +419,7 @@ muhat.sum(dim=1)[:,0:3]
 
 # transitions
 
-def bodge_trans(p):
+def ms_transition_counts(p):
     spi = p.index.get_level_values('COMB') // 1000000000 == 3
     p0 = p.iloc[spi, :]
     pcpl = p.iloc[~spi, :]
@@ -402,36 +439,32 @@ def bodge_trans(p):
         pA = pA.loc[:, ncs].T
         return pA
     nP0 = np.concat([reassign(pagg).values, reassign(agg_s).values], axis = 0)
-    tP0 = torch.tensor(nP0).view(4, 3, 3)
+    return nP0.reshape(4, 3, 3).astype(np.float64)
+
+
+def bodge_trans(p, adjuster=lambda counts: counts):
+    tP0 = torch.from_numpy(adjuster(ms_transition_counts(p)))
     return (tP0 / tP0.sum(dim=2, keepdim=True)).nan_to_num(0.0).to(dtype=torch.float32)
 
-p_pre  = bodge_trans(trans("men", 1)).transpose(0,1).numpy()
-p      = bodge_trans(trans("men", 2)).transpose(0,1).numpy()
-p_post = bodge_trans(trans("men", 3)).transpose(0,1).numpy()
-q_pre  = bodge_trans(trans("women", 1)).numpy()
-q      = bodge_trans(trans("women", 2)).numpy()
-q_post = bodge_trans(trans("women", 3)).numpy()
+marital_adjuster = adjust_marital_transitions
+ms_kernel = partial(bodge_trans, adjuster=marital_adjuster)
+p_pre  = ms_kernel(trans("men", 1)).transpose(0,1).numpy()
+p      = ms_kernel(trans("men", 2)).transpose(0,1).numpy()
+p_post = ms_kernel(trans("men", 3)).transpose(0,1).numpy()
+q_pre  = ms_kernel(trans("women", 1)).numpy()
+q      = ms_kernel(trans("women", 2)).numpy()
+q_post = ms_kernel(trans("women", 3)).numpy()
 
 eehat = (torch.tensor(eeagg3.values) / torch.tensor(ns).mean()).to(dtype=torch.float32).numpy()
 
 
-def entry_counts(p):
-    ix = p.index
-    uu = ((ix.get_level_values('COMB') // 1000000000 != 3)
-          & (ix.get_level_values('mar') == 'unmarried')
-          & (ix.get_level_values('mar_p') == 'unmarried'))
-    counts = p.loc[uu].sum()
-    return (counts.sum(),
-            counts[counts.index.get_level_values(2) == 'current'].sum())
-
-
-counts = np.array([[entry_counts(trans(sex, i)) for sex in ("men", "women")]
-                   for i in (1, 2, 3)])
+uu_counts = np.array([[marital_adjuster(ms_transition_counts(trans(sex, i)))[0, 0]
+                       for sex in ("men", "women")] for i in (1, 2, 3)])
 entry = {"source": file_path,
          "transition_coverage": "Regime totals; annual exposure unavailable",
          "years": years.tolist(), "population": ns,
-         "eligible": counts[:, :, 0].tolist(),
-         "entered": counts[:, :, 1].tolist()}
+         "eligible": uu_counts.sum(axis=2).tolist(),
+         "entered": uu_counts[:, :, 1:].sum(axis=2).tolist()}
 
 MSnew = Dataset.from_dict({'p': [np.stack([p_pre, p, p_post])],
                            'q': [np.stack([q_pre, q, q_post])],
@@ -444,10 +477,15 @@ dataset_dict = DatasetDict({
     #'K': data_old(reduce_to_kids, reduce_trans_to_kids, 2),
     #'Mold': data_old(reduce_to_marriage_old, reduce_trans_to_marriage_old, 3),
     #'KMold': data_old(reduce_to_kids_marriage, reduce_trans_to_kids_marriage, 6),
-    'M': data(reduce_to_marriage, reduce_trans_to_marriage, reduce_ee_to_marriage, 2),
-    'KM': data(reduce_to_kids_marriage, reduce_trans_to_kids_marriage, reduce_ee_to_kids_marriage, 4),
+    'M': data(reduce_to_marriage, partial(reduce_trans_to_marriage, adjuster=marital_adjuster),
+              reduce_ee_to_marriage, 2),
     'MS': MSnew,
-    'KMS': data(reduce_to_kids_marriage_spec, reduce_trans_to_kids_marriage_spec, reduce_ee_to_kids_marriage_spec, 8),
+    # this needs to be fixed first: KM splits U by child status, KMS by child status and whyo.
+    # A single-origin wedding has no recorded partner subtype to select its UU row.
+    # Before exporting, both the wedding transfer and the return to U through unmatched
+    # rows must preserve each origin's exposure and the counts for every destination subtype.
+    # 'KM': data(reduce_to_kids_marriage, reduce_trans_to_kids_marriage, reduce_ee_to_kids_marriage, 4),
+    # 'KMS': data(reduce_to_kids_marriage_spec, reduce_trans_to_kids_marriage_spec, reduce_ee_to_kids_marriage_spec, 8),
 })
 
 metadata = Dataset.from_dict({"entry": [entry]})

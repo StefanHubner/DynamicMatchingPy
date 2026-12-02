@@ -212,14 +212,17 @@ def prepare_fit_frame(result, years, treat_idcs, train0, masks):
     return _plot_frame(series, [str(year) for year in years[start:len(mu_hat)]])
 
 
-def prepare_entry_fit(result):
+ENTRY_REGIMES = ('2001–2008', '2009–2020')
+
+
+def prepare_entry_fit(result, labels=ENTRY_REGIMES):
     _, _, _, _, _, _, rates = result
     series = {('CFF', 'both', label, 'Marriage entry probability'): rates[:, i]
               for i, label in enumerate(('hat', 'star'))}
-    return _plot_frame(series, ['2001–2008', '2009–2020'])
+    return _plot_frame(series, labels)
 
 
-def report_entry(results, years, start, beyond, prefix):
+def report_entry(results, years, start, beyond, prefix, fit_labels=ENTRY_REGIMES):
     series = {}
     for scenario, (_, mus, _, _, _, logits, _) in results.items():
         logits = np.asarray(logits)[start:, 0]
@@ -233,7 +236,7 @@ def report_entry(results, years, start, beyond, prefix):
     frame = _plot_frame(series, labels)
     save_plot(plot_cf_grid, frame, f"{prefix}_entry_cf.pdf", csv=True,
               sex="both", dim=(1, 2), beyond=beyond, forecast_start=years.stop)
-    fitted = prepare_entry_fit(results["CFF"])
+    fitted = prepare_entry_fit(results["CFF"], fit_labels)
     save_plot(plot_estimator_grid, fitted, f"{prefix}_entry_fit.pdf", csv=True,
               sex="both", nrows=1, ncols=1)
     _, _, _, _, _, _, rates = results["CFF"]

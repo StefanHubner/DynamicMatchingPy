@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 
 import argparse
+from functools import partial
 from pathlib import Path
 import equinox as eqx
 import jax
@@ -22,7 +23,7 @@ from dynamicmatching.reporting import load_mus, prepare_plot_frames, prepare_fit
 from dynamicmatching.reporting import sandbox_controls, show_sandbox, show_raw_matches, format_training_step
 from dynamicmatching.reporting import (
     format_entry_losses, report_entry, no_fit_text, no_fit_report)
-from dynamicmatching.entry import empirical_spec, endogenous_entry
+from dynamicmatching.entry import annual_entry, empirical_spec, endogenous_entry
 from dynamicmatching.bellman import conditional_kl_loss, joint_kl_loss
 
 
@@ -36,12 +37,15 @@ st.set_page_config(page_title="Dynamic Matching")
 @st.cache_resource(hash_funcs={jax.Device: lambda dev: (dev.platform, dev.id, dev.process_index)})
 def load_data(name, dev):
     # 2026-10-02: Reuse HF_TOKEN or the cached login without prompting again.
-    data = load_dataset("StefanHubner/DivorceData", token=True)[name]
-    tPs = jax.device_put(jnp.asarray(data["p"][0]), dev)
-    tQs = jax.device_put(jnp.asarray(data["q"][0]), dev)
-    tMuHat = jax.device_put(jnp.asarray(data["couplings"][0]), dev)
-    ee = jax.device_put(jnp.asarray(data["entryexit"][0]), dev)
-    return tPs, tQs, tMuHat, ee, data[0]
+    repo = "StefanHubner/DivorceData"
+    data = load_dataset(repo, "default", split=name, token=True)[0]
+    data["annual_weddings"] = load_dataset(
+        repo, "annual_weddings", split="train", token=True)[:]
+    tPs = jax.device_put(jnp.asarray(data["p"]), dev)
+    tQs = jax.device_put(jnp.asarray(data["q"]), dev)
+    tMuHat = jax.device_put(jnp.asarray(data["couplings"]), dev)
+    ee = jax.device_put(jnp.asarray(data["entryexit"]), dev)
+    return tPs, tQs, tMuHat, ee, data
 
 
 def main(train=False, noload=False, neldermead=True, matchingplot=False,
@@ -61,6 +65,9 @@ def main(train=False, noload=False, neldermead=True, matchingplot=False,
     theta_ms = jnp.concatenate((jnp.full(7, 0.1), psiMS()))
     empirical = (empirical_spec, 0, no_fit_text, no_fit_report)
     endogenous = (endogenous_entry, 1, format_entry_losses, report_entry)
+    annual_years = range(2001, 2020)  # January 2020 closes the last fitted interval.
+    annual = (partial(annual_entry, years=annual_years), 1, format_entry_losses,
+              partial(report_entry, fit_labels=annual_years))
 
     spec  = { "M":
                 ("M", 2, masksM, M, 4,
@@ -75,6 +82,11 @@ def main(train=False, noload=False, neldermead=True, matchingplot=False,
                 ("MS", 3, masksMS, MS, 13,
                  jnp.concatenate((theta_ms, jnp.array([2.5, 0.0]))),
                  range(1999, 2021), False, netMS, 7, endogenous,
+                 Flows.Off, conditional_kl_loss, 0.95),
+              "MSentryannual":
+                ("MS", 3, masksMS, MS, 13,
+                 jnp.concatenate((theta_ms, jnp.array([2.5, 0.0]))),
+                 range(1999, 2021), False, netMS, 7, annual,
                  Flows.Off, conditional_kl_loss, 0.95),
               "MSentryjoint":
                 ("MS", 3, masksMS, MS, 13,

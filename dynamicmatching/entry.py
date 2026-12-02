@@ -1,6 +1,7 @@
 import jax
 import jax.numpy as jnp
 import numpy as np
+from scipy.special import xlogy
 
 
 def entry_mass(mus, logits):
@@ -46,8 +47,29 @@ def entry_fit(data):
 
 
 def endogenous_entry(data):
-    fit = entry_fit(data['entry'])
+    return _entry_rule(entry_fit(data['entry']))
 
+
+def annual_entry(data, years):
+    entry, annual = data['entry'], data['annual_weddings']
+    stock_index = {year: i for i, year in enumerate(entry['years'])}
+    idx = [stock_index[year] for year in years]
+    weddings = dict(zip(annual['year'], annual['weddings']))
+    population = np.asarray(entry['population'], dtype=np.float64)[idx]
+    eligible = np.rint(population * np.asarray(data['couplings'])[idx, 0, 0])
+    observed = np.array([weddings[year] for year in years]) / eligible
+    weight = eligible / population
+    entropy_term = xlogy(observed, observed) + xlogy(1 - observed, 1 - observed)
+
+    def fit(mus, logits):
+        ell = np.asarray(logits, dtype=np.float64)[idx, 0]
+        log_p, log_q = -np.logaddexp(0, -ell), -np.logaddexp(0, ell)
+        kl = entropy_term - observed * log_p - (1 - observed) * log_q
+        return np.dot(weight, kl), np.column_stack((observed, np.exp(log_p)))
+    return _entry_rule(fit)
+
+
+def _entry_rule(fit):
     def build(theta, transitions, incumbent):
         kernels = transitions[2:]
         stay = jnp.eye(kernels[0].shape[0], dtype=theta.dtype)[0]
