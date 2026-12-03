@@ -13,7 +13,7 @@ from datasets import load_dataset
 from huggingface_hub import hf_hub_download
 
 from dynamicmatching import create_closure, create_netflow, overallPQ
-from dynamicmatching import M, MS, MSunit, MStrend, Mcal, MScal, MScaltrend, callbacks
+from dynamicmatching import M, MS, MStrend, Mcal, MScal, MScaltrend, callbacks
 from dynamicmatching import netM, netMS, netMStrend, Flows
 from dynamicmatching import psiM, psiMS, masksM, masksMS, CF
 from dynamicmatching import matched_process_plot, plot_cf_grid, plot_estimator_grid, plot_margin_counterfactuals
@@ -84,8 +84,8 @@ def main(train=False, noload=False, neldermead=True, matchingplot=False,
                  range(1999, 2021), False, netMS, 7, endogenous,
                  Flows.Off, conditional_kl_loss, 0.95),
               "MSentryunit":
-                ("MS", 3, masksMS, MSunit, 10,
-                 jnp.concatenate((theta_ms[:5], psiMS(), jnp.array([2.5]))),
+                ("MS", 3, masksMS, MS, 12,
+                 jnp.concatenate((theta_ms, jnp.array([2.5]))),
                  range(1999, 2021), False, netMS, 7, (unit_entry, *endogenous[1:]),
                  Flows.Off, conditional_kl_loss, 0.95),
               "MSentryannual":
@@ -139,6 +139,9 @@ def main(train=False, noload=False, neldermead=True, matchingplot=False,
         )
         with np.load(f("theta")) as checkpoint:
             theta = jax.device_put(jnp.asarray(checkpoint["theta"]), dev)
+        if current == "MSentryunit" and theta.size == 10:
+            # Older checkpoints fixed both matching log scales at zero.
+            theta = jnp.concatenate((theta[:5], jnp.zeros_like(theta[:2]), theta[5:]))
     else:
         theta0 = thetadim * [0.1] if theta0 is None else theta0
         theta = jax.device_put(jnp.asarray(theta0, dtype=jnp.float32), dev)
