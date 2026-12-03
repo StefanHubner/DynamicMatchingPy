@@ -50,6 +50,10 @@ def endogenous_entry(data):
     return _entry_rule(entry_fit(data['entry']))
 
 
+def unit_entry(data):
+    return _entry_rule(entry_fit(data['entry']), lambda theta: (theta[-1], 1.0))
+
+
 def annual_entry(data, years):
     entry, annual = data['entry'], data['annual_weddings']
     stock_index = {year: i for i, year in enumerate(entry['years'])}
@@ -69,7 +73,7 @@ def annual_entry(data, years):
     return _entry_rule(fit)
 
 
-def _entry_rule(fit):
+def _entry_rule(fit, cost_scale=lambda theta: (theta[-2], jnp.exp(theta[-1]))):
     def build(theta, transitions, incumbent):
         kernels = transitions[2:]
         stay = jnp.eye(kernels[0].shape[0], dtype=theta.dtype)[0]
@@ -79,7 +83,7 @@ def _entry_rule(fit):
             for i in (0, 2)])
         kernels = tuple(k.at[0, 0].set(stay) for k in kernels)
         p0, q0, p1, q1 = kernels
-        kappa, s = theta[-2], jnp.exp(theta[-1])
+        kappa, s = cost_scale(theta)
 
         def population(mus, e, d):
             change = delta[0] + d * (delta[1] - delta[0])

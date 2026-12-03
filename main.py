@@ -13,7 +13,7 @@ from datasets import load_dataset
 from huggingface_hub import hf_hub_download
 
 from dynamicmatching import create_closure, create_netflow, overallPQ
-from dynamicmatching import M, MS, MStrend, Mcal, MScal, MScaltrend, callbacks
+from dynamicmatching import M, MS, MSunit, MStrend, Mcal, MScal, MScaltrend, callbacks
 from dynamicmatching import netM, netMS, netMStrend, Flows
 from dynamicmatching import psiM, psiMS, masksM, masksMS, CF
 from dynamicmatching import matched_process_plot, plot_cf_grid, plot_estimator_grid, plot_margin_counterfactuals
@@ -23,7 +23,7 @@ from dynamicmatching.reporting import load_mus, prepare_plot_frames, prepare_fit
 from dynamicmatching.reporting import sandbox_controls, show_sandbox, show_raw_matches, format_training_step
 from dynamicmatching.reporting import (
     format_entry_losses, report_entry, no_fit_text, no_fit_report)
-from dynamicmatching.entry import annual_entry, empirical_spec, endogenous_entry
+from dynamicmatching.entry import annual_entry, empirical_spec, endogenous_entry, unit_entry
 from dynamicmatching.bellman import conditional_kl_loss, joint_kl_loss
 
 
@@ -82,6 +82,11 @@ def main(train=False, noload=False, neldermead=True, matchingplot=False,
                 ("MS", 3, masksMS, MS, 13,
                  jnp.concatenate((theta_ms, jnp.array([2.5, 0.0]))),
                  range(1999, 2021), False, netMS, 7, endogenous,
+                 Flows.Off, conditional_kl_loss, 0.95),
+              "MSentryunit":
+                ("MS", 3, masksMS, MSunit, 10,
+                 jnp.concatenate((theta_ms[:5], psiMS(), jnp.array([2.5]))),
+                 range(1999, 2021), False, netMS, 7, (unit_entry, *endogenous[1:]),
                  Flows.Off, conditional_kl_loss, 0.95),
               "MSentryannual":
                 ("MS", 3, masksMS, MS, 13,
