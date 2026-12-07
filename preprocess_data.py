@@ -492,7 +492,7 @@ metadata = Dataset.from_dict({"entry": [entry]})
 schema = dataset_dict["MS"].features | metadata.features
 features = Features(schema)
 dataset_dict = DatasetDict({
-    name: ds.map(lambda _: {"entry": {"MS": entry}.get(name)},
+    name: ds.map(lambda _: {"entry": entry},
                  features=features)
     for name, ds in dataset_dict.items()})
 

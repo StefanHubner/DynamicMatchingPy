@@ -9,6 +9,7 @@ from .helpers import masksM, masksMS, netM, netMS, netMStrend, psiM, psiMS
 from .reporting import format_entry_losses, no_fit_report, no_fit_text, report_entry
 
 
+theta_m = jnp.concatenate((jnp.full(3, 0.1), psiM()))
 theta_ms = jnp.concatenate((jnp.full(7, 0.1), psiMS()))
 empirical = (empirical_spec, 0, no_fit_text, no_fit_report)
 endogenous = (endogenous_entry, 1, format_entry_losses, report_entry)
@@ -28,8 +29,7 @@ def annual_spec(flows):
 #  network map, network pars, entry callbacks, flows, KL, discount)
 specs = {
     "M":
-        ("M", 2, masksM, M, 4,
-         jnp.concatenate((jnp.full(3, 0.1), psiM())),
+        ("M", 2, masksM, M, 4, theta_m,
          range(1999, 2021), False, netM, 3, empirical,
          Flows.Off, conditional_kl_loss, 0.95),
     "MS":
@@ -46,6 +46,11 @@ specs = {
          jnp.concatenate((theta_ms, jnp.array([2.5]))),
          range(1999, 2021), False, netMS, 7, (unit_entry, *endogenous[1:]),
          Flows.Off, conditional_kl_loss, 0.95),
+    "Mentryannualprop":
+        ("M", 2, masksM, M, 6,
+         jnp.concatenate((theta_m, jnp.array([2.5, 0.0]))),
+         range(1999, 2021), False, netM, 3, annual,
+         Flows.Proportional, conditional_kl_loss, 0.95),
     "MSentryannual": annual_spec(Flows.Off),
     "MSentryannualprop": annual_spec(Flows.Proportional),
     "MSentryjoint":
