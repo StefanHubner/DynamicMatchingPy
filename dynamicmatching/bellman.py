@@ -15,10 +15,13 @@ from .entry import empirical_entry, entry_mass
 
 def create_closure(xi, theta, tPs, tQs, tMuHat, netflow,
                    ng, dev, tau, scale, masks, treat_idcs, years,
-                   optim, cf, train0, beta, kl, key, entry=empirical_entry):
+                   optim, cf, train0, beta, kl, key, entry=empirical_entry,
+                   start_inner=lambda initial, previous: initial):
+    initial = (xi, key)
     additional = [None, None, None, None, None, xi, None, 0.0, None]
     def closure(candidate_theta):
         nonlocal xi, key
+        xi, key = start_inner(initial, (xi, key))
         (resid, ssh, sss, l, conds, margs, _, candidate_xi,
          key, diagnostics, _) = match_moments(
             xi, candidate_theta, tPs, tQs, tMuHat,
@@ -219,7 +222,7 @@ def inner_loss_minimum_step(losses):
 def minimise_inner(xi, theta, beta, transitions, netflow,
                    ng, ts, tau, scale, masks, dev, key, entry=empirical_entry):
 
-    epochs = 600
+    epochs = 2000
     optimiser = optax.adam(0.001)
     params = xi.params
     opt_state = optimiser.init(params)
