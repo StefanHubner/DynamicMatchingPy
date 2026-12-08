@@ -7,40 +7,16 @@ import jax
 import jax.numpy as jnp
 import pandas as pd
 import numpy as np
-import streamlit as st
-from datasets import load_dataset
-from huggingface_hub import hf_hub_download
 
-from dynamicmatching import create_closure, create_netflow, overallPQ
+from dynamicmatching import create_closure, create_netflow
 from dynamicmatching import callbacks, CF, Flows
-from dynamicmatching import matched_process_plot, plot_cf_grid, plot_estimator_grid, plot_margin_counterfactuals
-from dynamicmatching import SinkhornGeneric
+from dynamicmatching import plot_cf_grid, plot_estimator_grid, plot_margin_counterfactuals
 from dynamicmatching import NelderMeadOptimizer
 from dynamicmatching.reporting import load_mus, prepare_plot_frames, prepare_fit_frame, save_plot
-from dynamicmatching.reporting import sandbox_controls, show_sandbox, show_raw_matches, format_training_step
+from dynamicmatching.reporting import format_training_step
+from dynamicmatching.loading import load_data, load_model
+from dynamicmatching.stocks import couple_stock_table, couple_stock_latex
 from dynamicmatching.specs import specs
-
-
-st.set_page_config(page_title="Dynamic Matching")
-
-# for debug
-# noload, neldermead, ng0 = True, True, 128
-
-
-# JAX devices need an explicit cache key; keep data cached separately per device.
-@st.cache_resource(hash_funcs={jax.Device: lambda dev: (dev.platform, dev.id, dev.process_index)})
-def load_data(name, dev):
-    # 2026-10-02: Reuse HF_TOKEN or the cached login without prompting again.
-    repo = "StefanHubner/DivorceData"
-    data = load_dataset(repo, "default", split=name, token=True)[0]
-    data["annual_weddings"] = load_dataset(
-        repo, "annual_weddings", split="train", token=True)[:]
-    tPs = jax.device_put(jnp.asarray(data["p"]), dev)
-    tQs = jax.device_put(jnp.asarray(data["q"]), dev)
-    tMuHat = jax.device_put(jnp.asarray(data["couplings"]), dev)
-    # Treat the demographic table as a combined-sex total, split equally.
-    ee = jax.device_put(jnp.asarray(data["entryexit"]) / 2, dev)
-    return tPs, tQs, tMuHat, ee, data
 
 
 def main(train=False, noload=False, neldermead=True, matchingplot=False,
@@ -53,39 +29,18 @@ def main(train=False, noload=False, neldermead=True, matchingplot=False,
     key, network_key = jax.random.split(jax.random.key(0))
 
     current = args.spec
-    (vars, ndim, (maskc, mask0), evaluate, thetadim, theta0, years, train0,
-     net_tau, netdim, (entry, nentry, format_fit, report_fit), flows, kl, discount) = specs[current]
+    (vars, ndim, (maskc, mask0), evaluate, thetadim, _, years, train0,
+     _, _, (entry, _, format_fit, report_fit), flows, kl, discount) = specs[current]
     tau, scale = callbacks(evaluate)
-    outdim = netdim + 2 * ndim + 1 + nentry
     tPs, tQs, tMuHat, ee, data = load_data(vars, dev)
     entry = entry(data)
     treat_idcs = [i for i, t in enumerate(years) if 2001 <= t <= 2008]
     masks = (jax.device_put(jnp.asarray(maskc, dtype=bool), dev),
              jax.device_put(jnp.asarray(mask0, dtype=bool), dev))
 
-    load = not noload
-    if load:
-        repo = "StefanHubner/DutchDivorce"
-        f = lambda n: hf_hub_download(
-            repo_id = repo,
-            filename = n + current + (".eqx" if n == "xi" else ".npz"),
-            cache_dir = ".hfcache"
-        )
-        with np.load(f("theta")) as checkpoint:
-            theta = jax.device_put(jnp.asarray(checkpoint["theta"]), dev)
-        if current == "MSentryunit" and theta.size == 10:
-            # Older checkpoints fixed both matching log scales at zero.
-            theta = jnp.concatenate((theta[:5], jnp.zeros_like(theta[:2]), theta[5:]))
-    else:
-        theta0 = thetadim * [0.1] if theta0 is None else theta0
-        theta = jax.device_put(jnp.asarray(theta0, dtype=jnp.float32), dev)
-
+    theta, xi = load_model(current, dev, network_key, noload=noload)
     netflow = create_netflow(ee, tMuHat, tPs, tQs, treat_idcs, train0,
                              flows=flows)
-    network = SinkhornGeneric(net_tau, ndim, outdim, netdim, key=network_key)
-    if load:
-        network = eqx.tree_deserialise_leaves(f("xi"), network)
-    xi = network.with_params(jax.device_put(network.params, dev))
     ng = 2**14 # 16,384 Dirichlet state draws per inner update
     xihat, thetahat, losshat = xi, theta, float("inf")
 
@@ -224,6 +179,8 @@ def main(train=False, noload=False, neldermead=True, matchingplot=False,
                   beyond=beyond, forecast_start=years.stop)
         start = 0 if train0 else treat_idcs[0]
         prefix = figures / current
+        stocks = couple_stock_table(mu_hat, results["CFF"][1], years, data["entry"]["population"], start)
+        (figures / f"{current}_couple_stocks.tex").write_text(couple_stock_latex(stocks, current))
         report_fit(results, years, start, beyond, prefix)
         # 2026-10-22: Keep contemporaneous welfare and export discounted path welfare separately.
         for measure, _, suffix, title in welfare_measures:
@@ -231,38 +188,6 @@ def main(train=False, noload=False, neldermead=True, matchingplot=False,
             save_plot(plot_cf_grid, welfare, figures / f"{current}_V{suffix}_cf.pdf",
                       csv=True, sex="both", dim=(1, 1), beyond=beyond,
                       forecast_start=years.stop)
-
-        if matchingplot:
-            return
-
-        pre = range(0, treat_idcs[0])
-        post = range(treat_idcs[-1] + 1, len(mu_hat))
-        transitions = overallPQ(tPs, tQs, int(train0)*len(pre),
-                                len(treat_idcs), len(post))
-        dt = 1.0 / (years[-1] - years[0])
-        controls = sandbox_controls(vars, years)
-        _, mu_star, _, _, _, _, _ = results["CFF"]
-        sandbox, process, raw = st.tabs(["Sandbox", "Matched Processes", "Raw"])
-
-        with sandbox:
-            show_sandbox(xi, theta, tau, ndim, controls, transitions,
-                         netflow, dt, entry=entry)
-
-        with process:
-            myears = np.asarray([train0 for _ in range(treat_idcs[0])]
-                                + [True for _ in years[treat_idcs[0]:]])
-            ys = np.asarray(years)[myears]
-            fig, ax1, ax2 = matched_process_plot(mu_hat[myears, :, :],
-                                                 mu_star[:len(years)][myears, :, :],
-                                                 ys, controls["cells"],
-                                                 controls["couples"], controls["singles"],
-                                                 policy_years=(years[treat_idcs[0]],
-                                                               years[treat_idcs[-1]]))
-            st.pyplot(fig, use_container_width=False)
-
-        with raw:
-            show_raw_matches(mu_hat, mu_star[:len(years)], years,
-                             controls["hdmu"])
 
 
 if __name__ == "__main__":

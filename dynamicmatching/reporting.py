@@ -2,14 +2,11 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 import pandas as pd
-import streamlit as st
-import jax.numpy as jnp
 import numpy as np
 
-from .bellman import (choices, conditional_kl_loss, match_moments,
-                      incumbent_population)
-from .entry import empirical_entry, entry_mass
-from .graphs import create_heatmap, plot_cf_grid, plot_estimator_grid
+from .bellman import conditional_kl_loss, match_moments
+from .entry import empirical_entry
+from .graphs import plot_cf_grid, plot_estimator_grid
 from .helpers import TermColours
 
 
@@ -255,108 +252,3 @@ def save_plot(plotter, frame, filename, csv=False, **kwargs):
             selected.to_csv(filename.with_suffix(".csv"))
     finally:
         plt.close(fig)
-
-
-def sandbox_controls(spec, years):
-    """Build the existing sidebar controls and expose its state and labels."""
-    s = st.session_state
-    if 'currentyear' not in s: s.currentyear = years[0]
-    if 't' not in s: s.t = jnp.array(0.0).reshape(1, 1)
-    dt = 1.0 / (years[-1] - years[0])
-
-    def update_year():
-        s.t = jnp.array((s.currentyear - years[0]) * dt).reshape(1, 1)
-
-    st.sidebar.slider('Year', years[0], years[-1], step=1,
-                      key='currentyear', on_change=update_year)
-    if 'mu' not in s: s.mu = 0.25
-    if 'vu' not in s: s.vu = 0.25
-
-    def update_c():
-        s.mc = 0.5 - s.mu
-        s.vc = 0.5 - s.vu
-
-    for label, key in [('$M_{u}$', 'mu'), ('$F_{u}$', 'vu')]:
-        st.sidebar.slider(label, 0.0, 0.5, step=0.01, key=key, on_change=update_c)
-    update_c()
-
-    if spec == "M":
-        ss = lambda d: jnp.array([[s.mu, s.mc, s.vu, s.vc, float(s.t.item()), d]])
-
-    if spec == "MS":
-        for key in ('mhc', 'vhc'):
-            if key not in s: s[key] = 0.5
-
-        def update_wc():
-            s.mwc = 1 - s.mhc
-            s.fwc = 1 - s.vhc
-
-        for label, key, callback in [('$M_{h|c}$', 'mhc', update_wc),
-                                     ('$F_{h|c}$', 'vhc', update_wc)]:
-            st.sidebar.slider(label, 0.0, 1.0, step=0.01, key=key, on_change=callback)
-            callback()
-
-        ss = lambda d: jnp.array([[
-                           s.mu, s.mc * s.mhc, s.mc * (1 - s.mhc),
-                           s.vu, s.vc * s.vhc, s.vc * (1 - s.vhc),
-                           float(s.t.item()), d]])
-
-    return dict(SANDBOX_LAYOUTS[spec], ss=ss, t=s.t)
-
-
-def show_sandbox(xi, theta, tau, ndim, controls, transitions, netflow, dt,
-                 entry=empirical_entry):
-    ss, t = controls["ss"], controls["t"]
-    hdmu, hds = controls["hdmu"], controls["hds"]
-    _, _, tP0, tQ0, tP1, tQ1 = transitions
-    population, _, _, _ = entry(theta, transitions, incumbent_population)
-    zero = jnp.array(0.0).reshape(1, 1)
-    matches, values, next_states = [], [], []
-    for regime, d in enumerate((zero, zero + 1)):
-        state = ss(regime)
-        mus, v, logits = xi.policy(xi.params, state)
-        matches.append(mus)
-        values.append(v)
-        e = entry_mass(matches[0], logits)
-        stnext = choices(matches[0], t, d, population, e, netflow, dt, "cpu")
-        next_states.append(stnext)
-
-    ps = np.asarray(theta)
-    st.write("Parameters: " + ", ".join(["{:.2f}".format(p) for p in ps]))
-    cols = st.columns(2)
-    for col, d in zip(cols, [zero, zero + 1]):
-        with col:
-            st.subheader('$\\Phi_{{t}}({})$'.format(int(d.item())))
-            st.dataframe(pd.DataFrame(np.asarray(tau(theta, t, d, "cpu")),
-                                      index=hdmu, columns=hdmu))
-
-    st.subheader('$\\mu_1$ in %')
-    fmarg = np.asarray(ss(1)[0, ndim:2*ndim]).tolist()
-    mmarg = np.asarray(ss(1)[0, 0:ndim]).tolist()
-    fig = create_heatmap(matches[1][0]*100,
-                         ["{:.1f}".format(f*100) for f in fmarg + [0]],
-                         ["{:.1f}".format(m*100) for m in mmarg + [0]], hdmu)
-    try:
-        st.pyplot(fig, use_container_width=False)
-    finally:
-        plt.close(fig)
-    for col, ssnext, v in zip(cols, next_states, values):
-        with col:
-            st.subheader('($M_{{t+1}}^*, F_{{t+1}}^*) $')
-            st.dataframe(pd.DataFrame(np.asarray(ssnext), columns=hds), hide_index=True)
-            st.subheader('$V$')
-            st.write(np.asarray(v))
-
-
-def show_raw_matches(mu_hat, mu_star, years, labels):
-    for col, mu, title in zip(st.columns(2), [mu_hat, mu_star],
-                              ["Observed: $\\widehat{\\mu}_t$", "Model: $\\mu^*_t$"]):
-        with col:
-            st.header(title)
-            for i in range(mu.shape[0]):
-                st.subheader("{}".format(years[i]))
-                st.dataframe(pd.DataFrame(np.asarray(mu[i]), columns=labels, index=labels))
-                st.dataframe(pd.DataFrame({
-                    'M': np.asarray(mu[i, :-1, :].sum(axis=1)),
-                    'F': np.asarray(mu[i, :, :-1].sum(axis=0))
-                }, index=labels[:-1]))
