@@ -11,6 +11,7 @@ from .reporting import format_entry_losses, no_fit_report, no_fit_text, report_e
 
 theta_m = jnp.concatenate((jnp.full(3, 0.1), psiM()))
 theta_ms = jnp.concatenate((jnp.full(7, 0.1), psiMS()))
+theta_ms_trend = jnp.concatenate((theta_ms[:5], jnp.zeros(5), theta_ms[5:]))
 empirical = (empirical_spec, 0, no_fit_text, no_fit_report)
 endogenous = (endogenous_entry, 1, format_entry_losses, report_entry)
 annual_years = range(2001, 2020)  # January 2020 closes the last fitted interval.
@@ -59,10 +60,14 @@ specs = {
          range(1999, 2021), False, netMS, 7, endogenous,
          Flows.Off, joint_kl_loss, 0.95),
     "MStrend":
-        ("MS", 3, masksMS, MStrend, 16,
-         jnp.concatenate((theta_ms[:5], jnp.zeros(5), theta_ms[5:])),
+        ("MS", 3, masksMS, MStrend, 16, theta_ms_trend,
          range(1999, 2021), False, netMStrend, 12, empirical,
          Flows.Off, conditional_kl_loss, 0.95),
+    "MStrendentryannualprop":
+        ("MS", 3, masksMS, MStrend, 18,
+         jnp.concatenate((theta_ms_trend, jnp.array([2.5, 0.0]))),
+         range(1999, 2021), False, netMStrend, 12, annual,
+         Flows.Proportional, conditional_kl_loss, 0.95),
     "Mcal":
         ("M", 2, masksM, Mcal, 2+1, None,
          range(1999, 2021), False, netM, 3, empirical,

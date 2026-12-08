@@ -222,7 +222,7 @@ def inner_loss_minimum_step(losses):
 def minimise_inner(xi, theta, beta, transitions, netflow,
                    ng, ts, tau, scale, masks, dev, key, entry=empirical_entry):
 
-    epochs = 2000
+    epochs = 5000
     optimiser = optax.adam(0.001)
     params = xi.params
     opt_state = optimiser.init(params)
